@@ -5,6 +5,8 @@ final class ProfileStore: ObservableObject {
     @Published private(set) var profiles: [Profile] = []
     @Published private(set) var running: [String: pid_t] = [:]
     @Published var claudeInstalled = ClaudeDesktop.isInstalled
+    /// Shown as a progress overlay while a longer file operation runs.
+    @Published private(set) var busyMessage: String?
 
     init() {
         reload()
@@ -31,7 +33,8 @@ final class ProfileStore: ObservableObject {
                     name: name,
                     dataDir: dir,
                     launcherURL: Paths.existingLauncher(for: name),
-                    isEmpty: contents.filter { !$0.hasPrefix(".") }.isEmpty
+                    isEmpty: contents.filter { !$0.hasPrefix(".") }.isEmpty,
+                    lastBackup: ImportManager.latestBackup(for: name)
                 )
             }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -51,6 +54,8 @@ final class ProfileStore: ObservableObject {
     }
 
     var anyClaudeRunning: Bool { !ClaudeDesktop.runningInstances.isEmpty }
+
+    var canImport: Bool { !profiles.isEmpty && ImportManager.hasRegularClaudeData }
 
     // MARK: - Changing
 
@@ -78,7 +83,7 @@ final class ProfileStore: ObservableObject {
         }
         reload()
         return profiles.first { $0.name == name }
-            ?? Profile(name: name, dataDir: dataDir, launcherURL: launcher, isEmpty: true)
+            ?? Profile(name: name, dataDir: dataDir, launcherURL: launcher, isEmpty: true, lastBackup: nil)
     }
 
     /// Brings the profile's window forward if it's running, otherwise starts it.
@@ -109,6 +114,56 @@ final class ProfileStore: ObservableObject {
         reload()
     }
 
+    // MARK: - Import from the regular Claude app
+
+    /// Replaces the profile's data with a copy of the regular Claude app's data
+    /// (chats, Cowork sessions, settings, sign-in). The old data is kept for Undo Import.
+    func importRegularClaude(into profile: Profile) async throws {
+        guard ImportManager.hasRegularClaudeData else { throw ProfileError.noRegularClaudeData }
+        // Both the regular Claude and the profile must be closed while files are copied.
+        if anyClaudeRunning {
+            busyMessage = "Closing Claude\u{2026}"
+            guard await ClaudeDesktop.quitAll() else {
+                busyMessage = nil
+                throw ProfileError.couldNotQuitClaude
+            }
+        }
+        busyMessage = "Copying from the regular Claude app\u{2026}"
+        defer { busyMessage = nil }
+
+        let name = profile.name
+        let dataDir = profile.dataDir
+        _ = try await Task.detached(priority: .userInitiated) {
+            try ImportManager.importRegularClaude(into: name, dataDir: dataDir)
+        }.value
+        reload()
+    }
+
+    /// Puts back the profile's data from before the last import.
+    func undoImport(_ profile: Profile) async throws {
+        guard let backup = profile.lastBackup else { throw ProfileError.noBackup }
+
+        let path = profile.dataDir.standardizedFileURL.path
+        if let pid = ClaudeDesktop.runningProfiles()[path] {
+            busyMessage = "Closing \u{201C}" + profile.displayName + "\u{201D}\u{2026}"
+            guard await ClaudeDesktop.quit(pid: pid) else {
+                busyMessage = nil
+                throw ProfileError.couldNotQuitClaude
+            }
+        }
+        busyMessage = "Restoring backup\u{2026}"
+        defer { busyMessage = nil }
+
+        let name = profile.name
+        let dataDir = profile.dataDir
+        _ = try await Task.detached(priority: .userInitiated) {
+            try ImportManager.undo(name: name, dataDir: dataDir, backup: backup)
+        }.value
+        reload()
+    }
+
+    // MARK: - Removing
+
     /// Moves the profile's data and its launcher to the Trash (recoverable).
     func remove(_ profile: Profile) throws {
         let fm = FileManager.default
@@ -118,6 +173,7 @@ final class ProfileStore: ObservableObject {
         if fm.fileExists(atPath: profile.dataDir.path) {
             try fm.trashItem(at: profile.dataDir, resultingItemURL: nil)
         }
+        ImportManager.trashBackups(for: profile.name)
         reload()
     }
 

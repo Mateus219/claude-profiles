@@ -9,12 +9,16 @@ struct ContentView: View {
     @State private var signInStarted: Profile?    // window opened → "Sign in there"
     @State private var confirmRemove: Profile?
     @State private var errorMessage: String?
+    @State private var showingImport = false
+    @State private var importDone: Profile?       // import finished → "Open it?"
+    @State private var confirmUndo: Profile?
 
     private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
     // The body is split into steps; one long modifier chain is too slow for the type checker.
     var body: some View {
-        withDialogs
+        withImportDialogs
+            .overlay { busyOverlay }
     }
 
     private var mainContent: some View {
@@ -27,6 +31,7 @@ struct ContentView: View {
     private var withToolbarAndSheet: some View {
         mainContent
             .toolbar {
+                ToolbarItem(placement: .primaryAction) { importButton }
                 ToolbarItem(placement: .primaryAction) { newProfileButton }
             }
             .sheet(isPresented: $showingAdd) {
@@ -74,6 +79,50 @@ struct ContentView: View {
             }
     }
 
+    private var withImportDialogs: some View {
+        withDialogs
+            .sheet(isPresented: $showingImport) {
+                ImportSheet(onImported: importFinished)
+            }
+            .alert(Text("Import finished"), isPresented: isSet($importDone), presenting: importDone) { profile in
+                Button("Open " + profile.displayName) { open(profile) }
+                Button("Later", role: .cancel) {}
+            } message: { profile in
+                Text(Self.importDoneMessage(profile))
+            }
+            .alert(Text(undoTitle), isPresented: isSet($confirmUndo), presenting: confirmUndo) { profile in
+                Button("Undo Import", role: .destructive) { undoImport(profile) }
+                Button("Cancel", role: .cancel) {}
+            } message: { profile in
+                Text(Self.undoMessage(profile))
+            }
+    }
+
+    @ViewBuilder
+    private var busyOverlay: some View {
+        if let message = store.busyMessage, !showingImport {
+            ZStack {
+                Color.black.opacity(0.2)
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(message)
+                }
+                .padding(16)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+
+    private var importButton: some View {
+        Button {
+            showingImport = true
+        } label: {
+            Label("Import from Regular Claude", systemImage: "square.and.arrow.down")
+        }
+        .disabled(!store.canImport)
+        .help("Import chats from the regular Claude app into a profile")
+    }
+
     private var newProfileButton: some View {
         Button {
             showingAdd = true
@@ -106,6 +155,25 @@ struct ContentView: View {
             + "When you're done, you can open your other Claude apps again. They can all run at the same time."
     }
 
+    private var undoTitle: String {
+        let name = confirmUndo?.displayName ?? "profile"
+        return "Undo the import into \u{201C}" + name + "\u{201D}?"
+    }
+
+    private static func importDoneMessage(_ profile: Profile) -> String {
+        "Open \u{201C}" + profile.displayName + "\u{201D} and check your chats. "
+            + "If they belong to a different account, choose Undo Import in the profile's \u{22EF} menu."
+    }
+
+    private static func undoMessage(_ profile: Profile) -> String {
+        var when = "the import"
+        if let date = profile.lastBackup?.date {
+            when = "the import on " + date.formatted(date: .abbreviated, time: .shortened)
+        }
+        return "\u{201C}" + profile.displayName + "\u{201D} goes back to how it was before " + when + ". "
+            + "Its current data is moved to the Trash."
+    }
+
     private static let removeMessage: String =
         "This removes the app and signs this profile out. Your chats stay in your Claude account. "
         + "Local data goes to the Trash, so you can still restore it."
@@ -128,7 +196,8 @@ struct ContentView: View {
                         onSignIn: { startSignIn(profile) },
                         onReveal: { store.revealInFinder(profile) },
                         onRebuild: { rebuild(profile) },
-                        onRemove: { requestRemove(profile) }
+                        onRemove: { requestRemove(profile) },
+                        onUndoImport: { confirmUndo = profile }
                     )
                 }
             } footer: {
@@ -197,6 +266,16 @@ struct ContentView: View {
         do { try store.rebuildLauncher(profile) } catch { errorMessage = error.localizedDescription }
     }
 
+    private func importFinished(_ profile: Profile) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { importDone = profile }
+    }
+
+    private func undoImport(_ profile: Profile) {
+        Task {
+            do { try await store.undoImport(profile) } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
     private func requestRemove(_ profile: Profile) {
         if store.isRunning(profile) {
             errorMessage = "Quit \u{201C}" + profile.displayName + "\u{201D} (\u{2318}Q in its window) before removing it."
@@ -223,6 +302,7 @@ private struct ProfileRow: View {
     let onReveal: () -> Void
     let onRebuild: () -> Void
     let onRemove: () -> Void
+    let onUndoImport: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -257,6 +337,9 @@ private struct ProfileRow: View {
                 Button("Sign In Again\u{2026}", action: onSignIn)
                 Button("Show in Finder", action: onReveal)
                 Button(profile.launcherURL == nil ? "Create App" : "Rebuild App", action: onRebuild)
+                if profile.lastBackup != nil {
+                    Button("Undo Import\u{2026}", action: onUndoImport)
+                }
                 Divider()
                 Button("Remove\u{2026}", role: .destructive, action: onRemove)
             } label: {

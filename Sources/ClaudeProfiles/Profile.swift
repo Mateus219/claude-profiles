@@ -7,6 +7,8 @@ struct Profile: Identifiable, Hashable {
     let launcherURL: URL?
     /// True when Claude has never written anything into the profile folder yet.
     let isEmpty: Bool
+    /// The newest backup from "Import from Regular Claude", if any (enables Undo Import).
+    let lastBackup: ImportBackup?
 
     var id: String { name }
     var displayName: String { "Claude \(name)" }
@@ -19,6 +21,8 @@ enum ProfileError: LocalizedError {
     case invalidName
     case alreadyExists(String)
     case couldNotQuitClaude
+    case noRegularClaudeData
+    case noBackup
 
     var errorDescription: String? {
         switch self {
@@ -34,6 +38,10 @@ enum ProfileError: LocalizedError {
             return "A profile named \u{201C}\(name)\u{201D} already exists."
         case .couldNotQuitClaude:
             return "Claude didn't quit. Quit every Claude window with \u{2318}Q and try again."
+        case .noRegularClaudeData:
+            return "There's nothing to import: the regular Claude app has no data on this Mac yet."
+        case .noBackup:
+            return "There's no backup to restore for this profile."
         }
     }
 }
@@ -45,6 +53,17 @@ enum Paths {
     static var profilesRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Claude-Profiles", isDirectory: true)
+    }
+
+    /// Where the regular Claude app (started without a profile) keeps its data.
+    static var regularClaudeData: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Claude", isDirectory: true)
+    }
+
+    /// Backups made before each import. Hidden, so it never shows up as a profile.
+    static var backupsRoot: URL {
+        profilesRoot.appendingPathComponent(".backups", isDirectory: true)
     }
 
     static var systemApplications: URL { URL(fileURLWithPath: "/Applications", isDirectory: true) }

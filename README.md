@@ -40,6 +40,18 @@ Requires macOS 13 or later and [Claude Desktop](https://claude.ai/download).
 
 The ⋯ menu next to each profile has **Sign In Again**, **Show in Finder**, **Rebuild App** (if a launcher got deleted) and **Remove**. Remove moves the app and the profile's local data to the Trash. Your chats stay in your Claude account.
 
+### Bring your existing chats into a profile
+
+Each profile starts empty. Chats and Cowork sessions you made earlier in the regular Claude app stay there, because Claude keeps them in its own data folder. To move them into a profile:
+
+1. Click **Import from Regular Claude** (the ↓ button in the toolbar).
+2. Pick the profile for the account that is signed in to the regular Claude app.
+3. Click **Import**. Claude Profiles closes all Claude windows and copies the regular app's data (chats, Cowork sessions, settings, sign-in) into the profile. On APFS the copy is a clone, so it's quick and uses almost no extra space.
+
+The regular Claude app isn't changed. What the profile had before is backed up. If you picked the wrong profile, choose **Undo Import…** in its ⋯ menu to restore it. The data that replaced it goes to the Trash.
+
+CLI: `./cli/claude-profiles.sh import Acme` and `./cli/claude-profiles.sh undo-import Acme`.
+
 ### Why does signing in close my other Claude windows?
 
 After you sign in in the browser, the browser sends you back to Claude through a `claude://` link. macOS delivers that link to only one running Claude, so if several are open, the sign-in can end up in the wrong one. Claude Profiles closes the others first, then opens the profile you're signing in to. Once you're signed in, open the rest again. After that, they all run side by side.
@@ -60,6 +72,8 @@ After you sign in in the browser, the browser sends you back to Claude through a
 ./cli/claude-profiles.sh login Acme        # first sign-in
 ./cli/claude-profiles.sh open Acme
 ./cli/claude-profiles.sh list
+./cli/claude-profiles.sh import Acme        # copy chats from the regular Claude app
+./cli/claude-profiles.sh undo-import Acme   # undo that
 ./cli/claude-profiles.sh remove Acme
 ```
 
@@ -86,7 +100,7 @@ git tag v0.1.0 && git push origin v0.1.0
 
 ## Uninstall
 
-Remove your profiles in the app first (or delete the `Claude <name>.app` launchers), then delete **Claude Profiles.app** and `~/Library/Application Support/Claude-Profiles`.
+Remove your profiles in the app first (or delete the `Claude <name>.app` launchers), then delete **Claude Profiles.app** and `~/Library/Application Support/Claude-Profiles` (it also holds the import backups in the hidden `.backups` folder).
 
 ## License
 

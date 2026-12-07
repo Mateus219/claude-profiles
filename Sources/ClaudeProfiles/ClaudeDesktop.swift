@@ -57,6 +57,18 @@ enum ClaudeDesktop {
         return runningInstances.isEmpty
     }
 
+    /// Asks one Claude instance to quit and waits until it's gone.
+    static func quit(pid: pid_t, timeout: TimeInterval = 15) async -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return true }
+        app.terminate()
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if app.isTerminated { return true }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        return app.isTerminated
+    }
+
     /// Running Claude profiles: data folder path -> pid of that instance's main process
     /// (read from the `--user-data-dir=` argument of the Claude processes).
     static func runningProfiles() -> [String: pid_t] {

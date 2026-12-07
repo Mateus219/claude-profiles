@@ -12,6 +12,9 @@
 #   claude-profiles.sh login <name>    first sign-in (closes other Claude windows first)
 #   claude-profiles.sh open <name>     open a profile (can run next to the others)
 #   claude-profiles.sh list            list profiles
+#   claude-profiles.sh import <name>   copy chats, settings and sign-in of the regular Claude
+#                                      app into a profile (the profile's old data is backed up)
+#   claude-profiles.sh undo-import <name>  restore the profile as it was before the last import
 #   claude-profiles.sh remove <name>   move a profile's data and app to the Trash
 #
 # Profile names: letters A-Z/a-z, digits, . _ -
@@ -20,6 +23,8 @@ set -euo pipefail
 
 BUNDLE_ID="com.anthropic.claudefordesktop"
 PROFILES_DIR="$HOME/Library/Application Support/Claude-Profiles"
+BACKUPS_DIR="$PROFILES_DIR/.backups"
+REGULAR_DIR="$HOME/Library/Application Support/Claude"
 # Launchers go to /Applications (next to Claude.app). Without write access there
 # (non-admin account) they go to ~/Applications instead.
 if [[ -w "/Applications" ]]; then
@@ -31,7 +36,7 @@ fi
 die() { echo "Error: $*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 }
 
@@ -60,6 +65,20 @@ existing_launcher() {
 }
 
 claude_running() { pgrep -x Claude >/dev/null 2>&1; }
+
+# Asks before quitting every running Claude window; dies if the user says no.
+quit_all_claude() {
+  local reason="$1" ans
+  claude_running || return 0
+  echo "Claude is running. $reason"
+  read -r -p "Quit all Claude windows now? [y/N] " ans
+  [[ "$ans" =~ ^[yY]$ ]] || die "quit them with Cmd+Q and try again."
+  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+  pkill -TERM -x Claude 2>/dev/null || true
+  for _ in {1..30}; do claude_running || break; sleep 0.5; done
+  claude_running && die "Claude didn't quit. Quit it with Cmd+Q and try again."
+  return 0
+}
 
 open_profile() {
   local dir
@@ -132,20 +151,67 @@ cmd_login() {
 
   # Sign-in comes back from the browser through a claude:// link, which macOS hands
   # to one running Claude. Only this profile may be running so it lands here.
-  if claude_running; then
-    echo "Claude is running. Other Claude windows must be closed while you sign in,"
-    echo "otherwise the sign-in from the browser can land in the wrong window."
-    read -r -p "Quit all Claude windows now? [y/N] " ans
-    [[ "$ans" =~ ^[yY]$ ]] || die "quit them with Cmd+Q and run login again."
-    osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
-    pkill -TERM -x Claude 2>/dev/null || true
-    for _ in {1..30}; do claude_running || break; sleep 0.5; done
-    claude_running && die "Claude didn't quit. Quit it with Cmd+Q and try again."
-  fi
+  quit_all_claude "Other Claude windows must be closed while you sign in, otherwise the sign-in from the browser can land in the wrong window."
 
   open_profile "$name"
   echo "Opened profile '$name'. Sign in there with the account you want for it."
   echo "When you're signed in, you can open your other Claude apps again."
+}
+
+cmd_import() {
+  local name="$1" dir ts backup ans item
+  check_name "$name"
+  dir=$(profile_dir "$name")
+  [[ -d "$dir" ]] || die "profile '$name' doesn't exist. Create it with: $0 add $name"
+  [[ -d "$REGULAR_DIR" ]] || die "the regular Claude app has no data on this Mac yet."
+
+  echo "This copies chats, Cowork sessions, settings and the sign-in of the regular Claude app"
+  echo "into 'Claude $name'. Pick the profile for the account signed in to the regular Claude app."
+  echo "The profile's current data is backed up; undo with: $0 undo-import $name"
+  read -r -p "Continue? [y/N] " ans
+  [[ "$ans" =~ ^[yY]$ ]] || { echo "Cancelled."; return; }
+
+  quit_all_claude "Claude must be closed while its data is copied."
+
+  ts=$(date +%Y%m%d-%H%M%S)
+  backup="$BACKUPS_DIR/$name/$ts"
+  mkdir -p "$backup"
+  mv "$dir" "$backup/data"
+
+  # -c makes an APFS clone (fast, almost no extra space); plain copy as a fallback.
+  if ! cp -cR "$REGULAR_DIR" "$dir" 2>/dev/null; then
+    rm -rf "$dir"
+    if ! cp -R "$REGULAR_DIR" "$dir"; then
+      rm -rf "$dir"
+      mv "$backup/data" "$dir"
+      rmdir "$backup" 2>/dev/null || true
+      die "copying failed; the profile was left as it was."
+    fi
+  fi
+  for item in "$dir"/Singleton* "$dir/lockfile"; do
+    [[ -e "$item" || -L "$item" ]] && rm -f "$item"
+  done
+
+  echo "Imported into 'Claude $name'. Open it and check your chats:  $0 open $name"
+  echo "Wrong account? Undo with:  $0 undo-import $name"
+}
+
+cmd_undo_import() {
+  local name="$1" dir latest ts
+  check_name "$name"
+  dir=$(profile_dir "$name")
+  [[ -d "$BACKUPS_DIR/$name" ]] || die "there's no backup to restore for '$name'."
+  latest=$(find "$BACKUPS_DIR/$name" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | sort | tail -n1)
+  [[ -n "$latest" && -d "$latest/data" ]] || die "there's no backup to restore for '$name'."
+
+  quit_all_claude "Claude must be closed while the backup is restored."
+
+  ts=$(date +%Y%m%d-%H%M%S)
+  [[ -d "$dir" ]] && mv "$dir" "$HOME/.Trash/Claude-profile-$name-before-undo-$ts"
+  mv "$latest/data" "$dir"
+  rmdir "$latest" 2>/dev/null || true
+  rmdir "$BACKUPS_DIR/$name" 2>/dev/null || true
+  echo "Restored 'Claude $name' from $(basename "$latest"). Its replaced data is in the Trash."
 }
 
 cmd_list() {
@@ -170,6 +236,7 @@ cmd_remove() {
   ts=$(date +%Y%m%d-%H%M%S)
   [[ -d "$dir" ]]    && mv "$dir"    "$HOME/.Trash/Claude-profile-$name-$ts"
   [[ -n "$target" ]] && mv "$target" "$HOME/.Trash/Claude $name-$ts.app"
+  [[ -d "$BACKUPS_DIR/$name" ]] && mv "$BACKUPS_DIR/$name" "$HOME/.Trash/Claude-profile-$name-backups-$ts"
   echo "Profile '$name' moved to the Trash."
 }
 
@@ -180,6 +247,8 @@ case "${1:-}" in
   login)  cmd_login "${2:-}" ;;
   open)   check_name "${2:-}"; open_profile "$2" ;;
   list)   cmd_list ;;
+  import) cmd_import "${2:-}" ;;
+  undo-import) cmd_undo_import "${2:-}" ;;
   remove) cmd_remove "${2:-}" ;;
   *)      usage ;;
 esac
