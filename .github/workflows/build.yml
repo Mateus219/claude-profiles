@@ -14,7 +14,17 @@ jobs:
   build:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      # Plain git instead of actions/checkout: this repository uses SHA-256 object ids,
+      # which actions/checkout can't fetch. git clone detects the format by itself.
+      - name: Check out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --no-checkout --filter=blob:none \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --no-tags origin "$GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          git log -1 --oneline
 
       - name: Pick version
         id: version
@@ -44,6 +54,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" build/*.zip \
+          gh release create "$GITHUB_REF_NAME" build/*.zip --repo "$GITHUB_REPOSITORY" \
             --title "Claude Profiles $GITHUB_REF_NAME" \
             --generate-notes
